@@ -1,6 +1,8 @@
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let currentUser=null,currentProfile=null,authMode='login';
+const initialAuthHash=new URLSearchParams(location.hash.replace(/^#/,''));
+let pendingPasswordSetup=['invite','recovery'].includes(initialAuthHash.get('type'));
 let supabaseClient=null,backendReady=false,backendError='',authReady=false,profileLoadPromise=null,lastProfileUserId=null;
 let currentTripId=null,currentShareSlug=null,myTrips=[];
 let trip=[];
@@ -103,6 +105,7 @@ const Adapter={
       try{
         if(event==='SIGNED_OUT'){currentUser=null;currentProfile=null;lastProfileUserId=null;renderAuth();renderMyTrips();return}
         if(session)await applySession(session,{notifyDisabled:event==='SIGNED_IN'});
+        if(session&&(pendingPasswordSetup||event==='PASSWORD_RECOVERY')){authMode='setPassword';openAuth()}
         if(event==='SIGNED_IN')await loadPosts();
       }catch(e){if(!/帳號已停用/.test(e.message))toast(friendlyError(e))}
     },0);
@@ -111,6 +114,7 @@ const Adapter={
     const {data,error}=await supabaseClient.auth.getSession();
     if(error)throw error;
     if(data.session)await applySession(data.session);
+    if(data.session&&pendingPasswordSetup){authMode='setPassword';openAuth()}
   }catch(e){
     if(!/帳號已停用/.test(e.message))toast('登入狀態還原失敗：'+friendlyError(e));
   }finally{authReady=true;renderAuth()}
@@ -130,6 +134,14 @@ const Adapter={
   const {data,error}=await db.auth.signInWithPassword({email:email.trim().toLowerCase(),password});
   if(error)throw new Error(friendlyError(error));
   await applySession(data.session,{notifyDisabled:true});
+ },
+ async setPassword(password){
+  const db=requireBackend();
+  if(password.length<6)throw new Error('密碼至少需要 6 個字元');
+  const {data,error}=await db.auth.updateUser({password});
+  if(error)throw new Error(friendlyError(error));
+  pendingPasswordSetup=false;
+  return data.user;
  },
  async signOut(){
   if(supabaseClient){const {error}=await supabaseClient.auth.signOut();if(error)throw new Error(friendlyError(error))}
@@ -346,15 +358,23 @@ $('#postForm').onsubmit=async e=>{
 
 /* ---------- Auth UI ---------- */
 function openAuth(){
+  const settingPassword=authMode==='setPassword';
   $('#authModal').classList.remove('hidden');
-  $('#authTitle').textContent=authMode==='login'?'登入':'註冊帳號';
-  $('#authSubmit').textContent=authMode==='login'?'登入':'建立帳號';
-  $('#nameField').classList.toggle('hidden',authMode==='login');
+  $('#authTitle').textContent=settingPassword?'設定密碼':authMode==='login'?'登入':'註冊帳號';
+  $('#authSubmit').textContent=settingPassword?'保存密碼':authMode==='login'?'登入':'建立帳號';
+  $('#nameField').classList.toggle('hidden',authMode!=='register');
+  $('#emailField').classList.toggle('hidden',settingPassword);
+  $('#confirmPasswordField').classList.toggle('hidden',!settingPassword);
+  $('#authEmail').required=!settingPassword;
+  $('#authPasswordConfirm').required=settingPassword;
+  $('#toggleAuth').classList.toggle('hidden',settingPassword);
   $('#toggleAuth').textContent=authMode==='login'?'還沒有帳號？註冊':'已有帳號？登入';
   $('#authPassword').autocomplete=authMode==='login'?'current-password':'new-password';
-  $('#authHelp').innerHTML=backendReady
-    ?'使用 Email 與密碼登入 Supabase 雲端帳號，分享與行程可跨裝置同步。'
-    :'後台尚未連線，請先完成 Supabase 專案與 js/config.js 設定。';
+  $('#authHelp').innerHTML=!backendReady
+    ?'後台尚未連線，請先完成 Supabase 專案與 js/config.js 設定。'
+    :settingPassword
+      ?`你正在為 ${esc(currentUser?.email||'你的帳號')} 設定登入密碼。保存後即可用 Email 與這組密碼登入。`
+      :'使用 Email 與密碼登入 Supabase 雲端帳號，分享與行程可跨裝置同步。';
   $('#authSubmit').disabled=!backendReady;
 }
 window.openAuth=openAuth;
@@ -368,16 +388,21 @@ $('#authForm').onsubmit=async e=>{
   e.preventDefault();
   if(!backendReady)return toast('後台尚未連線');
   const wasRegister=authMode==='register',btn=$('#authSubmit');
-  setBusy(btn,true,wasRegister?'註冊中…':'登入中…');
+  setBusy(btn,true,authMode==='setPassword'?'保存中…':wasRegister?'註冊中…':'登入中…');
   try{
-    if(authMode==='login'){
+    if(authMode==='setPassword'){
+      if($('#authPassword').value!==$('#authPasswordConfirm').value)throw new Error('兩次輸入的密碼不一致');
+      await Adapter.setPassword($('#authPassword').value);
+      authMode='login';
+      toast('密碼已設定完成，你已登入');
+    }else if(authMode==='login'){
       await Adapter.signIn($('#authEmail').value,$('#authPassword').value);
       toast('登入成功');
     }else{
       const result=await Adapter.signUp($('#authEmail').value,$('#authPassword').value,$('#authName').value);
       toast(result.needsConfirmation?'註冊成功，請到信箱點確認連結後再登入':'註冊成功，已自動登入');
     }
-    $('#authPassword').value='';$('#authModal').classList.add('hidden');
+    $('#authPassword').value='';$('#authPasswordConfirm').value='';$('#authModal').classList.add('hidden');
     renderAuth();await Promise.all([loadPosts(),loadMyTrips()]);
   }catch(err){toast(friendlyError(err))}finally{setBusy(btn,false);if(!$('#authModal').classList.contains('hidden'))openAuth()}
 };
