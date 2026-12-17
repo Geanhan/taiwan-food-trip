@@ -2,7 +2,7 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let currentUser=null,currentProfile=null,authMode='login';
 const initialAuthHash=new URLSearchParams(location.hash.replace(/^#/,''));
-let pendingPasswordSetup=['invite','recovery'].includes(initialAuthHash.get('type'));
+let pendingPasswordSetup=['invite','recovery'].includes(initialAuthHash.get('type'))||new URLSearchParams(location.search).has('code');
 let supabaseClient=null,backendReady=false,backendError='',authReady=false,profileLoadPromise=null,lastProfileUserId=null;
 let currentTripId=null,currentShareSlug=null,myTrips=[];
 let trip=[];
@@ -49,6 +49,7 @@ function renderMode(){
 function renderAuth(){
   $('#userLabel').textContent=currentProfile?`${currentProfile.display_name||currentProfile.email}（${currentProfile.role}）`:'';
   $('#authBtn').textContent=currentUser?'登出':'登入';
+  $('#passwordBtn').classList.toggle('hidden',!currentUser);
   $('#postNote').textContent=!backendReady?'後台尚未連線，完成 Supabase 設定後即可登入發布。':currentUser?'分享會保存到 Supabase 雲端，所有訪客都能閱讀。':'未登入可閱讀公開分享；登入後才能發布。';
   $('#tripNote').innerHTML=!backendReady?'後台尚未連線：目前只能編輯本機草稿與產生離線備援連結。':currentUser?'行程可儲存到 Supabase 雲端並跨裝置同步；公開分享連結格式為 <code>?trip=...</code>。':'登入後可把行程儲存到雲端；未登入仍可編輯草稿與產生離線備援連結。';
 }
@@ -142,6 +143,12 @@ const Adapter={
   if(error)throw new Error(friendlyError(error));
   pendingPasswordSetup=false;
   return data.user;
+ },
+ async resetPassword(email){
+  const db=requireBackend();email=email.trim().toLowerCase();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('請先輸入有效的 Email');
+  const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+  if(error)throw new Error(friendlyError(error));
  },
  async signOut(){
   if(supabaseClient){const {error}=await supabaseClient.auth.signOut();if(error)throw new Error(friendlyError(error))}
@@ -368,6 +375,7 @@ function openAuth(){
   $('#authEmail').required=!settingPassword;
   $('#authPasswordConfirm').required=settingPassword;
   $('#toggleAuth').classList.toggle('hidden',settingPassword);
+  $('#forgotPassword').classList.toggle('hidden',authMode!=='login');
   $('#toggleAuth').textContent=authMode==='login'?'還沒有帳號？註冊':'已有帳號？登入';
   $('#authPassword').autocomplete=authMode==='login'?'current-password':'new-password';
   $('#authHelp').innerHTML=!backendReady
@@ -381,6 +389,11 @@ window.openAuth=openAuth;
 $('#authBtn').onclick=async e=>{
   if(currentUser){setBusy(e.currentTarget,true,'登出中…');try{await Adapter.signOut();toast('已登出')}catch(err){toast('登出失敗：'+friendlyError(err))}finally{setBusy(e.currentTarget,false)}}
   else openAuth();
+};
+$('#passwordBtn').onclick=()=>{authMode='setPassword';openAuth()};
+$('#forgotPassword').onclick=async e=>{
+  setBusy(e.currentTarget,true,'寄送中…');
+  try{await Adapter.resetPassword($('#authEmail').value);toast('重設密碼信已寄出，請到信箱點連結設定新密碼')}catch(err){toast(friendlyError(err))}finally{setBusy(e.currentTarget,false)}
 };
 $('#closeAuth').onclick=()=>$('#authModal').classList.add('hidden');
 $('#toggleAuth').onclick=()=>{authMode=authMode==='login'?'register':'login';openAuth()};
