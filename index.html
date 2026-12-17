@@ -15,9 +15,9 @@
     <button data-view="share" class="nav">美食分享牆</button>
     <button data-view="admin" class="nav" id="adminNav">後台管理</button>
   </nav>
-  <div class="authbox"><span id="modeBadge" class="mode demo">GitHub Pages・本機帳號示範</span><span id="userLabel"></span><button id="authBtn" class="btn primary">登入</button></div>
+  <div class="authbox"><span id="modeBadge" class="mode offline">雲端後台檢查中</span><span id="userLabel"></span><button id="authBtn" class="btn primary">登入</button></div>
 </header>
-<div id="setupBanner" class="banner">ℹ️ 本站為 GitHub Pages 靜態網站；登入與後台是 localStorage 本機示範，資料只存在目前瀏覽器，不是真實多人後台，換裝置不同步。請勿使用重要密碼。</div>
+<div id="setupBanner" class="banner">正在連線雲端後台…</div>
 <main>
 <section id="view-dashboard" class="view">
   <div class="hero">
@@ -50,18 +50,21 @@
 </section>
 
 <section id="view-planner" class="view hidden">
-  <div class="section-head"><div><p class="eyebrow">ITINERARY PLANNER</p><h2>我的台灣行程</h2><p>行程直接顯示在網頁上，可複製分享連結給朋友開啟查看。</p></div></div>
+  <div class="section-head"><div><p class="eyebrow">ITINERARY PLANNER</p><h2>我的台灣行程</h2><p>行程可儲存到雲端並產生公開分享連結，朋友不需登入即可直接在網頁查看。</p></div></div>
   <div class="planner-layout">
     <aside class="panel sticky">
       <label>行程名稱<input id="tripTitle" value="我的台灣美食之旅"></label>
       <div class="two"><label>天數<input id="tripDays" type="number" min="1" max="14" value="3"></label><label>每日建議上限（小時）<input id="dayLimit" type="number" min="4" max="14" value="9"></label></div>
       <div id="tripSummary" class="summary"></div>
-      <button class="btn primary full" id="shareTripBtn">產生並複製分享連結</button>
-      <button class="btn full" id="saveTripBtn">儲存行程</button>
+      <button class="btn primary full" id="shareTripBtn">儲存到雲端並複製分享連結</button>
+      <button class="btn full" id="saveTripBtn">儲存行程到雲端</button>
+      <button class="btn full" id="hashShareBtn">產生離線備援連結</button>
       <button class="btn full" onclick="window.print()">列印行程</button>
       <button class="btn danger full" id="clearTripBtn">清空行程</button>
-      <p class="note">「儲存行程」只存到目前瀏覽器的 localStorage；「分享連結」會把行程編碼在 URL hash 中，朋友開啟後可直接在網頁查看，不需登入。</p>
+      <p class="note" id="tripNote">登入後可把行程儲存到雲端，跨裝置同步；公開分享連結格式為 <code>?trip=...</code>。編輯中的草稿會暫存在此瀏覽器，離線備援連結則把行程編碼在 URL hash 中。</p>
       <input id="shareUrl" readonly placeholder="分享連結會顯示在這裡">
+      <div class="panel-head" style="margin-top:18px"><h3>我的雲端行程</h3><button class="btn small" id="refreshTripsBtn">重新整理</button></div>
+      <div id="myTrips" class="cloud-list"><p class="note">登入後顯示你儲存的行程。</p></div>
     </aside>
     <div><div id="tripBoard"></div>
       <section class="panel"><h3>快速加入景點</h3><div id="quickAdd" class="quick"></div></section>
@@ -70,7 +73,7 @@
 </section>
 
 <section id="view-share" class="view hidden">
-  <div class="section-head"><div><p class="eyebrow">FOOD COMMUNITY</p><h2>美食分享牆</h2><p>分享你的吃法、路線與心得。登入本機帳號後可發布；貼文只保存在目前瀏覽器，示範資料會明確標示。</p></div></div>
+  <div class="section-head"><div><p class="eyebrow">FOOD COMMUNITY</p><h2>美食分享牆</h2><p>分享你的吃法、路線與心得。所有人都能閱讀公開分享，登入後即可發布到雲端。</p></div></div>
   <div class="share-layout">
     <form id="postForm" class="panel sticky">
       <h3>新增分享</h3>
@@ -79,7 +82,7 @@
       <label>心得<textarea name="content" required rows="5" maxlength="1000"></textarea></label>
       <div class="two"><label>評分<select name="rating"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select></label><label>標籤<input name="tags" placeholder="夜市, 小吃"></label></div>
       <label>圖片網址（選填，僅接受 https）<input name="image_url" type="url" placeholder="https://..."></label>
-      <button class="btn primary full">發布分享</button><p class="note" id="postNote"></p>
+      <button class="btn primary full" id="postSubmit">發布分享</button><p class="note" id="postNote"></p>
     </form>
     <div id="postWall" class="posts"></div>
   </div>
@@ -98,6 +101,11 @@
       <div class="panel-head"><h3>用戶管理</h3><div class="inline"><input id="userSearch" placeholder="搜尋 email / 名稱"><select id="userRoleFilter"><option value="">全部角色</option><option value="admin">admin</option><option value="user">user</option></select><select id="userStatusFilter"><option value="">全部狀態</option><option value="active">active</option><option value="disabled">disabled</option></select></div></div>
       <div class="table-wrap"><table><thead><tr><th>用戶</th><th>Email</th><th>角色</th><th>狀態</th><th>建立日期</th><th>最後上線</th><th>操作</th></tr></thead><tbody id="userTable"></tbody></table></div>
     </section>
+    <section class="charts two-charts">
+      <article class="panel"><div class="panel-head"><h3>美食分享管理</h3><span class="note">管理員可刪除不當貼文</span></div><div id="adminPosts" class="cloud-list"></div></article>
+      <article class="panel"><div class="panel-head"><h3>雲端行程管理</h3><span class="note">管理員可刪除行程</span></div><div id="adminTrips" class="cloud-list"></div></article>
+    </section>
+    <p class="note">帳號停用會阻止該使用者繼續使用本站功能；若要永久刪除 Supabase Auth 帳號本身，必須由專案管理員在 Supabase Dashboard 或受信任的伺服器環境處理，前端不持有 service role key。</p>
   </div>
 </section>
 </main>
@@ -116,9 +124,10 @@
       <button class="btn primary full" id="authSubmit">登入</button>
     </form>
     <button class="linkbtn" id="toggleAuth">還沒有帳號？註冊</button>
-    <p class="note warn">本機示範帳號只存在目前瀏覽器的 localStorage，不是真實多人後台，換裝置或清除瀏覽資料後不會同步。密碼以 SHA-256 + salt 雜湊保存、不保存明文，但這不能取代真正的伺服器驗證；請勿使用重要密碼。</p>
+    <p class="note">帳號由 Supabase Auth 管理，登入後可在不同裝置同步你的分享與行程。請使用專屬於本站的強密碼。</p>
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="js/data.js"></script><script src="js/app.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="js/config.js"></script><script src="js/data.js"></script><script src="js/app.js"></script>
 </body></html>
