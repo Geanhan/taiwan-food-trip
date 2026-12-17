@@ -119,8 +119,9 @@
     <button class="close" id="closeAuth">×</button><h2 id="authTitle">登入</h2><p id="authHelp" class="note"></p>
     <form id="authForm">
       <label id="nameField" class="hidden">顯示名稱<input id="authName" autocomplete="name"></label>
-      <label>Email<input id="authEmail" type="email" required autocomplete="email"></label>
+      <label id="emailField">Email<input id="authEmail" type="email" required autocomplete="email"></label>
       <label>密碼<input id="authPassword" type="password" required minlength="6" autocomplete="current-password"></label>
+      <label id="confirmPasswordField" class="hidden">再次輸入密碼<input id="authPasswordConfirm" type="password" minlength="6" autocomplete="new-password"></label>
       <button class="btn primary full" id="authSubmit">登入</button>
     </form>
     <button class="linkbtn" id="toggleAuth">還沒有帳號？註冊</button>
