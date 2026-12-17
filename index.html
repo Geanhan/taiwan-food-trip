@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>台灣味旅行｜美食分享與行程規劃儀表板</title>
+<meta name="description" content="用儀表板交叉分析台灣美食景點，規劃並分享你的台灣旅遊行程。">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#dashboard"><span class="brand-mark">味</span><span>台灣味旅行<small>TAIWAN FOOD TRIP</small></span></a>
+  <nav>
+    <button data-view="dashboard" class="nav active">探索儀表板</button>
+    <button data-view="planner" class="nav">行程規劃 <span id="tripCount" class="pill">0</span></button>
+    <button data-view="share" class="nav">美食分享牆</button>
+    <button data-view="admin" class="nav" id="adminNav">後台管理</button>
+  </nav>
+  <div class="authbox"><span id="modeBadge" class="mode demo">GitHub Pages・本機帳號示範</span><span id="userLabel"></span><button id="authBtn" class="btn primary">登入</button></div>
+</header>
+<div id="setupBanner" class="banner">ℹ️ 本站為 GitHub Pages 靜態網站；登入與後台是 localStorage 本機示範，資料只存在目前瀏覽器，不是真實多人後台，換裝置不同步。請勿使用重要密碼。</div>
+<main>
+<section id="view-dashboard" class="view">
+  <div class="hero">
+    <div><p class="eyebrow">台灣境內旅遊 × 在地美食</p><h1>先看懂資料，<br>再吃遍台灣。</h1><p>交叉篩選區域、縣市、類型、預算與評分，圖表和景點清單同步更新；喜歡的點直接加入行程。</p>
+    <div class="hero-actions"><button class="btn primary" onclick="showView('planner')">開始規劃行程</button><button class="btn ghost" onclick="document.querySelector('#filters').scrollIntoView({behavior:'smooth'})">探索美食地點</button></div></div>
+    <img src="assets/images/jiufen.jpg" alt="九份老街真實照片">
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <section class="panel" id="filters">
+    <div class="panel-head"><div><h2>交叉篩選</h2><p>所有條件同時生效，適合比較不同旅行策略。</p></div><button class="btn" id="resetFilters">清除篩選</button></div>
+    <div class="filter-grid">
+      <label>關鍵字<input id="fKeyword" placeholder="搜尋地點、美食、標籤"></label>
+      <label>區域<select id="fRegion"><option value="">全部區域</option></select></label>
+      <label>縣市<select id="fCity"><option value="">全部縣市</option></select></label>
+      <label>類型<select id="fType"><option value="">全部類型</option></select></label>
+      <label>預算級距<select id="fBudget"><option value="">全部預算</option><option value="1">$ 平價</option><option value="2">$$ 中等</option><option value="3">$$$ 享受</option></select></label>
+      <label>最低評分<select id="fRating"><option value="0">不限</option><option value="4.4">4.4 以上</option><option value="4.5">4.5 以上</option><option value="4.6">4.6 以上</option></select></label>
+      <label>標籤<select id="fTag"><option value="">全部標籤</option></select></label>
+      <label>排序<select id="fSort"><option value="rating">評分高到低</option><option value="stay">停留時間短到長</option><option value="budget">預算低到高</option><option value="name">名稱</option></select></label>
+    </div>
+  </section>
+  <section class="charts">
+    <article class="panel"><h3>區域分布</h3><div id="chartRegion"></div></article>
+    <article class="panel"><h3>類型平均評分</h3><div id="chartType"></div></article>
+    <article class="panel"><h3>預算 × 評分</h3><div id="chartScatter"></div></article>
+    <article class="panel"><h3>縣市景點數</h3><div id="chartCity"></div></article>
+  </section>
+  <div class="section-head"><h2>美食景點</h2><p id="resultText"></p></div>
+  <section id="placeGrid" class="grid"></section>
+</section>
+
+<section id="view-planner" class="view hidden">
+  <div class="section-head"><div><p class="eyebrow">ITINERARY PLANNER</p><h2>我的台灣行程</h2><p>行程直接顯示在網頁上，可複製分享連結給朋友開啟查看。</p></div></div>
+  <div class="planner-layout">
+    <aside class="panel sticky">
+      <label>行程名稱<input id="tripTitle" value="我的台灣美食之旅"></label>
+      <div class="two"><label>天數<input id="tripDays" type="number" min="1" max="14" value="3"></label><label>每日建議上限（小時）<input id="dayLimit" type="number" min="4" max="14" value="9"></label></div>
+      <div id="tripSummary" class="summary"></div>
+      <button class="btn primary full" id="shareTripBtn">產生並複製分享連結</button>
+      <button class="btn full" id="saveTripBtn">儲存行程</button>
+      <button class="btn full" onclick="window.print()">列印行程</button>
+      <button class="btn danger full" id="clearTripBtn">清空行程</button>
+      <p class="note">「儲存行程」只存到目前瀏覽器的 localStorage；「分享連結」會把行程編碼在 URL hash 中，朋友開啟後可直接在網頁查看，不需登入。</p>
+      <input id="shareUrl" readonly placeholder="分享連結會顯示在這裡">
+    </aside>
+    <div><div id="tripBoard"></div>
+      <section class="panel"><h3>快速加入景點</h3><div id="quickAdd" class="quick"></div></section>
+    </div>
+  </div>
+</section>
+
+<section id="view-share" class="view hidden">
+  <div class="section-head"><div><p class="eyebrow">FOOD COMMUNITY</p><h2>美食分享牆</h2><p>分享你的吃法、路線與心得。登入本機帳號後可發布；貼文只保存在目前瀏覽器，示範資料會明確標示。</p></div></div>
+  <div class="share-layout">
+    <form id="postForm" class="panel sticky">
+      <h3>新增分享</h3>
+      <label>標題<input name="title" required maxlength="80" placeholder="例如：台南早餐這樣吃"></label>
+      <label>地點<input name="place" required maxlength="60" placeholder="地點或店家周邊"></label>
+      <label>心得<textarea name="content" required rows="5" maxlength="1000"></textarea></label>
+      <div class="two"><label>評分<select name="rating"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select></label><label>標籤<input name="tags" placeholder="夜市, 小吃"></label></div>
+      <label>圖片網址（選填，僅接受 https）<input name="image_url" type="url" placeholder="https://..."></label>
+      <button class="btn primary full">發布分享</button><p class="note" id="postNote"></p>
+    </form>
+    <div id="postWall" class="posts"></div>
+  </div>
+</section>
+
+<section id="view-admin" class="view hidden">
+  <div class="section-head"><div><p class="eyebrow">ADMIN DASHBOARD</p><h2>後台管理儀表板</h2><p id="adminModeText"></p></div><button class="btn" id="refreshAdmin">重新整理</button></div>
+  <div id="adminGate" class="panel"></div>
+  <div id="adminContent" class="hidden">
+    <div class="kpis" id="adminKpis"></div>
+    <section class="charts two-charts">
+      <article class="panel"><h3>近 7 日註冊／活躍趨勢</h3><div id="chartTrend"></div></article>
+      <article class="panel"><h3>內容分布</h3><div id="chartContent"></div></article>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h3>用戶管理</h3><div class="inline"><input id="userSearch" placeholder="搜尋 email / 名稱"><select id="userRoleFilter"><option value="">全部角色</option><option value="admin">admin</option><option value="user">user</option></select><select id="userStatusFilter"><option value="">全部狀態</option><option value="active">active</option><option value="disabled">disabled</option></select></div></div>
+      <div class="table-wrap"><table><thead><tr><th>用戶</th><th>Email</th><th>角色</th><th>狀態</th><th>建立日期</th><th>最後上線</th><th>操作</th></tr></thead><tbody id="userTable"></tbody></table></div>
+    </section>
+  </div>
+</section>
+</main>
+<footer>
+  <strong>台灣味旅行</strong><span>景點評分與預算為規劃參考級距，非即時價格或營業資訊，出發前請再確認。</span>
+  <span>真實照片來源：Wikimedia Commons，作者與授權詳見 <a href="SOURCES.md">SOURCES.md</a>。</span>
+</footer>
+
+<div id="authModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <button class="close" id="closeAuth">×</button><h2 id="authTitle">登入</h2><p id="authHelp" class="note"></p>
+    <form id="authForm">
+      <label id="nameField" class="hidden">顯示名稱<input id="authName" autocomplete="name"></label>
+      <label>Email<input id="authEmail" type="email" required autocomplete="email"></label>
+      <label>密碼<input id="authPassword" type="password" required minlength="6" autocomplete="current-password"></label>
+      <button class="btn primary full" id="authSubmit">登入</button>
+    </form>
+    <button class="linkbtn" id="toggleAuth">還沒有帳號？註冊</button>
+    <p class="note warn">本機示範帳號只存在目前瀏覽器的 localStorage，不是真實多人後台，換裝置或清除瀏覽資料後不會同步。密碼以 SHA-256 + salt 雜湊保存、不保存明文，但這不能取代真正的伺服器驗證；請勿使用重要密碼。</p>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="js/data.js"></script><script src="js/app.js"></script>
+</body></html>
