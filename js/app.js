@@ -1,133 +1,234 @@
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let currentUser=null,currentProfile=null,authMode='login';
-let trip=JSON.parse(localStorage.getItem('tft_trip')||'[]');
-let posts=[],adminUsers=[],adminStats={users:0,posts:0,trips:0};
+let supabaseClient=null,backendReady=false,backendError='',authReady=false,profileLoadPromise=null,lastProfileUserId=null;
+let currentTripId=null,currentShareSlug=null,myTrips=[];
+let trip=[];
+try{trip=JSON.parse(localStorage.getItem('tft_trip_draft')||localStorage.getItem('tft_trip')||'[]');if(!Array.isArray(trip))trip=[]}catch{trip=[]}
+let posts=[],adminUsers=[],adminPosts=[],adminTrips=[],adminStats={users:0,posts:0,trips:0};
 const budgetLabel={1:'$ 平價',2:'$$ 中等',3:'$$$ 享受'};
 const budgetRange={1:[300,600],2:[600,1200],3:[1200,2500]};
-const LS={users:'tft_local_users_v2',session:'tft_local_session',posts:'tft_local_posts',trips:'tft_saved_trips'};
-function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.remove('hidden');setTimeout(()=>t.classList.add('hidden'),3600)}
-function showView(v){$$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+v).classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===v));if(!location.hash.startsWith('#plan='))location.hash=v==='dashboard'?'':v;if(v==='admin')loadAdmin();window.scrollTo({top:0,behavior:'smooth'})}
+// 清除舊版 localStorage 示範帳號，避免與正式 Supabase 帳號混淆；只保留行程草稿。
+['tft_local_users_v2','tft_local_session','tft_local_posts','tft_saved_trips','tft_demo_users','tft_demo_session'].forEach(k=>localStorage.removeItem(k));
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.remove('hidden');clearTimeout(toast._timer);toast._timer=setTimeout(()=>t.classList.add('hidden'),4200)}
+function showView(v){$$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+v).classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===v));if(!location.hash.startsWith('#plan=')&&!new URLSearchParams(location.search).has('trip'))location.hash=v==='dashboard'?'':v;if(v==='admin')loadAdmin();if(v==='share')loadPosts();if(v==='planner')loadMyTrips();window.scrollTo({top:0,behavior:'smooth'})}
 window.showView=showView;
 $$('.nav').forEach(b=>b.onclick=()=>showView(b.dataset.view));
+function setBusy(btn,busy,label){if(!btn)return;if(busy){btn.dataset.originalText=btn.textContent;btn.textContent=label||'處理中…';btn.disabled=true;btn.classList.add('loading')}else{btn.textContent=btn.dataset.originalText||btn.textContent;btn.disabled=false;btn.classList.remove('loading')}}
+function friendlyError(error){
+  const msg=String(error?.message||error||'發生未知錯誤');
+  if(/invalid login credentials/i.test(msg))return 'Email 或密碼錯誤';
+  if(/email not confirmed/i.test(msg))return 'Email 尚未驗證，請先點信箱中的確認連結';
+  if(/user already registered/i.test(msg))return '此 Email 已註冊，請直接登入';
+  if(/password.*at least/i.test(msg))return '密碼長度不足，請設定更長的密碼';
+  if(/failed to fetch|network/i.test(msg))return '無法連線到雲端後台，請檢查網路後再試';
+  return msg;
+}
+function requireBackend(){
+  if(!backendReady)throw new Error(backendError||'後台尚未連線，請先完成 Supabase 設定');
+  return supabaseClient;
+}
+function requireLogin(){
+  requireBackend();
+  if(!currentUser||!currentProfile)throw new Error('請先登入');
+  if(currentProfile.status!=='active')throw new Error('帳號已停用');
+}
 
-/* ---------- Local-only accounts and data (GitHub Pages static site) ---------- */
-function readJSON(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v??fallback}catch{return fallback}}
-function writeJSON(key,value){localStorage.setItem(key,JSON.stringify(value))}
-function randomSalt(){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return[...bytes].map(b=>b.toString(16).padStart(2,'0')).join('')}
-async function hashPassword(password,salt){
-  if(!crypto?.subtle)throw new Error('此瀏覽器不支援 Web Crypto，無法安全處理本機密碼雜湊');
-  const data=new TextEncoder().encode(`${salt}:${password}`);
-  const digest=await crypto.subtle.digest('SHA-256',data);
-  return[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
-}
-async function makeUser({id,email,password,display_name,role='user',status='active',created_at,last_seen_at}){
-  const salt=randomSalt();
-  return{id:id||`local-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,email:email.trim().toLowerCase(),display_name:display_name||email.split('@')[0],role,status,salt,passwordHash:await hashPassword(password,salt),created_at:created_at||new Date().toISOString(),last_seen_at:last_seen_at||new Date().toISOString()};
-}
-function publicUser(u){if(!u)return null;const{salt,passwordHash,password,...safe}=u;return safe}
-function localUsers(){const users=readJSON(LS.users,[]);return Array.isArray(users)?users:[]}
-function saveLocalUsers(users){writeJSON(LS.users,users)}
-async function ensureLocalUsers(){
-  if(localStorage.getItem(LS.users)!==null)return localUsers();
-  const legacy=readJSON('tft_demo_users',null);
-  let users;
-  if(Array.isArray(legacy)&&legacy.length){
-    users=[];
-    for(const u of legacy){
-      if(!u?.email||!u?.password)continue;
-      users.push(await makeUser({id:u.id,email:u.email,password:u.password,display_name:u.display_name,role:u.role==='admin'?'admin':'user',status:u.status==='disabled'?'disabled':'active',created_at:u.created_at,last_seen_at:u.last_seen_at}));
-    }
-    const legacySession=localStorage.getItem('tft_demo_session');
-    if(legacySession)localStorage.setItem(LS.session,legacySession);
-  }else{
-    users=[
-      await makeUser({id:'demo-admin',email:'admin@demo.local',password:'admin123',display_name:'示範管理員',role:'admin',created_at:new Date(Date.now()-6*864e5).toISOString(),last_seen_at:new Date().toISOString()}),
-      await makeUser({id:'demo-user',email:'user@demo.local',password:'user123',display_name:'示範使用者',role:'user',created_at:new Date(Date.now()-3*864e5).toISOString(),last_seen_at:new Date(Date.now()-864e5).toISOString()})
-    ];
-  }
-  saveLocalUsers(users);
-  localStorage.removeItem('tft_demo_users');
-  localStorage.removeItem('tft_demo_session');
-  return users;
-}
-function setCurrentUser(user){currentUser=publicUser(user);currentProfile=currentUser}
-function activeAdminCount(users){return users.filter(u=>u.role==='admin'&&u.status==='active').length}
-function assertCanChangeUser(users,target,patch={}){
-  if(!target)throw new Error('找不到此本機用戶');
-  if(currentProfile&&target.id===currentProfile.id){
-    if(patch.delete)throw new Error('不能刪除目前登入的管理員帳號');
-    if(patch.role&&patch.role!=='admin')throw new Error('不能把目前登入的管理員降級');
-    if(patch.status&&patch.status!=='active')throw new Error('不能停用目前登入的管理員帳號');
-  }
-  const removesActiveAdmin=target.role==='admin'&&target.status==='active'&&(patch.delete||patch.role==='user'||patch.status==='disabled');
-  if(removesActiveAdmin&&activeAdminCount(users)<=1)throw new Error('必須保留至少一位啟用中的管理員');
-}
-const Adapter={
- async init(){
-  const users=await ensureLocalUsers();
-  const id=localStorage.getItem(LS.session);
-  const user=users.find(x=>x.id===id);
-  if(user&&user.status==='active')setCurrentUser(user);
-  else{localStorage.removeItem(LS.session);setCurrentUser(null)}
-  renderMode();renderAuth();
- },
- async signUp(email,password,name){
-  email=email.trim().toLowerCase();
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('請輸入有效的 Email');
-  if(password.length<6)throw new Error('密碼至少需要 6 個字元；請勿使用重要密碼');
-  const users=await ensureLocalUsers();
-  if(users.some(u=>u.email===email))throw new Error('此 Email 已在本機瀏覽器註冊');
-  const user=await makeUser({email,password,display_name:name?.trim(),role:'user'});
-  users.push(user);saveLocalUsers(users);setCurrentUser(user);localStorage.setItem(LS.session,user.id);
- },
- async signIn(email,password){
-  email=email.trim().toLowerCase();
-  const users=await ensureLocalUsers();
-  const user=users.find(x=>x.email===email);
-  if(!user||await hashPassword(password,user.salt)!==user.passwordHash)throw new Error('帳號或密碼錯誤');
-  if(user.status!=='active')throw new Error('此本機帳號已被停用，無法登入');
-  user.last_seen_at=new Date().toISOString();saveLocalUsers(users);setCurrentUser(user);localStorage.setItem(LS.session,user.id);
- },
- async signOut(){localStorage.removeItem(LS.session);setCurrentUser(null);renderAuth();showView('dashboard')},
- async listPosts(){return[...readJSON(LS.posts,[]),...window.DEMO_POSTS]},
- async createPost(p){
-  if(!currentUser)throw new Error('請先登入本機帳號再發布分享');
-  const arr=readJSON(LS.posts,[]);
-  arr.unshift({...p,id:'local-'+Date.now(),author_id:currentUser.id,author:currentProfile?.display_name||currentUser.email,demo:false,local:true,created_at:new Date().toISOString()});
-  writeJSON(LS.posts,arr);
- },
- async saveTrip(payload){
-  const arr=readJSON(LS.trips,[]);
-  const saved={...payload,id:'local-trip-'+Date.now(),owner_id:currentUser?.id||null,owner_name:currentProfile?.display_name||'本機訪客',created_at:new Date().toISOString()};
-  arr.unshift(saved);writeJSON(LS.trips,arr);return saved;
- },
- async adminData(){
-  const users=await ensureLocalUsers();
-  return{users:users.map(publicUser),stats:{users:users.length,posts:readJSON(LS.posts,[]).length+window.DEMO_POSTS.length,trips:readJSON(LS.trips,[]).length}};
- },
- async updateUser(id,patch){
-  const users=await ensureLocalUsers();const target=users.find(u=>u.id===id);
-  assertCanChangeUser(users,target,patch);
-  Object.assign(target,patch);saveLocalUsers(users);
-  if(currentProfile?.id===id)setCurrentUser(target);
- },
- async deleteUser(id){
-  const users=await ensureLocalUsers();const target=users.find(u=>u.id===id);
-  assertCanChangeUser(users,target,{delete:true});
-  saveLocalUsers(users.filter(u=>u.id!==id));
- }
-};
+/* ---------- Supabase backend ---------- */
 function renderMode(){
   const b=$('#modeBadge'),banner=$('#setupBanner');
-  b.textContent='GitHub Pages・本機帳號示範';b.classList.add('demo');banner.classList.remove('hidden');
-  banner.innerHTML='ℹ️ 本站部署於 <strong>GitHub Pages 靜態網站</strong>。登入、後台、分享與已儲存行程都是<strong>本機示範資料</strong>，只存在目前瀏覽器的 localStorage，不是真實多人後台；換裝置或清除瀏覽資料後不會同步。請勿使用重要密碼。';
+  b.classList.toggle('ready',backendReady);b.classList.toggle('offline',!backendReady);
+  b.textContent=backendReady?'雲端後台已連線':'後台尚未連線';
+  banner.classList.toggle('ok',backendReady);
+  banner.innerHTML=backendReady
+    ?'✅ 本站由 <strong>GitHub Pages</strong> 提供前端，帳號、分享與行程由 <strong>Supabase</strong> 雲端後台保存，可跨裝置同步。'
+    :`⚠️ <strong>後台尚未連線。</strong>${esc(backendError||'請填入 js/config.js 的 Supabase Project URL 與 anon key。')} 目前仍可瀏覽景點與編輯本機行程草稿；登入、雲端分享與後台將在連線後啟用。`;
 }
 function renderAuth(){
   $('#userLabel').textContent=currentProfile?`${currentProfile.display_name||currentProfile.email}（${currentProfile.role}）`:'';
   $('#authBtn').textContent=currentUser?'登出':'登入';
-  $('#postNote').textContent=currentUser?'分享會保存在目前瀏覽器的 localStorage，並顯示於本機分享牆。':'請先登入本機帳號；分享只保存在目前瀏覽器。';
+  $('#postNote').textContent=!backendReady?'後台尚未連線，完成 Supabase 設定後即可登入發布。':currentUser?'分享會保存到 Supabase 雲端，所有訪客都能閱讀。':'未登入可閱讀公開分享；登入後才能發布。';
+  $('#tripNote').innerHTML=!backendReady?'後台尚未連線：目前只能編輯本機草稿與產生離線備援連結。':currentUser?'行程可儲存到 Supabase 雲端並跨裝置同步；公開分享連結格式為 <code>?trip=...</code>。':'登入後可把行程儲存到雲端；未登入仍可編輯草稿與產生離線備援連結。';
 }
+async function fetchProfile(user){
+  const db=requireBackend();
+  let {data,error}=await db.from('profiles').select('*').eq('id',user.id).maybeSingle();
+  if(error)throw error;
+  if(!data){
+    // Trigger 正常情況下會自動建立；此處補建 schema 執行前已註冊的帳號。
+    const displayName=user.user_metadata?.display_name||user.email?.split('@')[0]||'使用者';
+    const inserted=await db.from('profiles').insert({id:user.id,email:user.email,display_name:displayName,role:'user',status:'active'}).select('*').single();
+    if(inserted.error)throw inserted.error;
+    data=inserted.data;
+  }
+  return data;
+}
+async function applySession(session,{notifyDisabled=false}={}){
+  const user=session?.user||null;
+  if(!user){currentUser=null;currentProfile=null;lastProfileUserId=null;renderAuth();renderMyTrips();return null}
+  if(profileLoadPromise&&lastProfileUserId===user.id)return profileLoadPromise;
+  lastProfileUserId=user.id;
+  profileLoadPromise=(async()=>{
+    const profile=await fetchProfile(user);
+    if(profile.status!=='active'){
+      currentUser=null;currentProfile=null;lastProfileUserId=null;
+      await supabaseClient.auth.signOut();
+      renderAuth();renderMyTrips();
+      const msg='帳號已停用，請聯絡網站管理員';
+      if(notifyDisabled)toast(msg);
+      throw new Error(msg);
+    }
+    currentUser=user;currentProfile=profile;renderAuth();
+    supabaseClient.from('profiles').update({last_seen_at:new Date().toISOString()}).eq('id',user.id).then(()=>{},()=>{});
+    loadMyTrips().catch(()=>{});
+    return profile;
+  })();
+  try{return await profileLoadPromise}finally{profileLoadPromise=null}
+}
+const Adapter={
+ async init(){
+  const cfg=window.TFT_CONFIG||{};
+  const url=String(cfg.SUPABASE_URL||'').trim(),key=String(cfg.SUPABASE_ANON_KEY||'').trim();
+  if(!url||!key){backendError='尚未填入 Supabase Project URL 與 anon key。';renderMode();renderAuth();authReady=true;return}
+  if(!/^https:\/\//.test(url)){backendError='Supabase Project URL 必須是 https 網址。';renderMode();renderAuth();authReady=true;return}
+  if(!window.supabase?.createClient){backendError='Supabase 程式庫載入失敗，請檢查網路或 CDN 連線後重新整理。';renderMode();renderAuth();authReady=true;return}
+  try{
+    supabaseClient=window.supabase.createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+    backendReady=true;backendError='';
+  }catch(e){backendError='Supabase 初始化失敗：'+friendlyError(e);renderMode();renderAuth();authReady=true;return}
+  renderMode();renderAuth();
+  supabaseClient.auth.onAuthStateChange((event,session)=>{
+    // 避免在 Supabase callback 內直接 await 造成鎖定，延後處理 profile。
+    setTimeout(async()=>{
+      try{
+        if(event==='SIGNED_OUT'){currentUser=null;currentProfile=null;lastProfileUserId=null;renderAuth();renderMyTrips();return}
+        if(session)await applySession(session,{notifyDisabled:event==='SIGNED_IN'});
+        if(event==='SIGNED_IN')await loadPosts();
+      }catch(e){if(!/帳號已停用/.test(e.message))toast(friendlyError(e))}
+    },0);
+  });
+  try{
+    const {data,error}=await supabaseClient.auth.getSession();
+    if(error)throw error;
+    if(data.session)await applySession(data.session);
+  }catch(e){
+    if(!/帳號已停用/.test(e.message))toast('登入狀態還原失敗：'+friendlyError(e));
+  }finally{authReady=true;renderAuth()}
+ },
+ async signUp(email,password,name){
+  const db=requireBackend();email=email.trim().toLowerCase();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('請輸入有效的 Email');
+  if(password.length<6)throw new Error('密碼至少需要 6 個字元');
+  const displayName=name?.trim()||email.split('@')[0];
+  const {data,error}=await db.auth.signUp({email,password,options:{data:{display_name:displayName},emailRedirectTo:location.origin+location.pathname}});
+  if(error)throw new Error(friendlyError(error));
+  if(data.session){await applySession(data.session);return{needsConfirmation:false}}
+  return{needsConfirmation:true};
+ },
+ async signIn(email,password){
+  const db=requireBackend();
+  const {data,error}=await db.auth.signInWithPassword({email:email.trim().toLowerCase(),password});
+  if(error)throw new Error(friendlyError(error));
+  await applySession(data.session,{notifyDisabled:true});
+ },
+ async signOut(){
+  if(supabaseClient){const {error}=await supabaseClient.auth.signOut();if(error)throw new Error(friendlyError(error))}
+  currentUser=null;currentProfile=null;lastProfileUserId=null;myTrips=[];renderAuth();renderMyTrips();showView('dashboard');
+ },
+ async listPosts(){
+  if(!backendReady)return[];
+  const {data,error}=await supabaseClient.from('food_posts').select('*').order('created_at',{ascending:false}).limit(100);
+  if(error)throw new Error(friendlyError(error));
+  return data||[];
+ },
+ async createPost(p){
+  requireLogin();
+  const payload={...p,author_id:currentUser.id,author_name:currentProfile.display_name||currentProfile.email};
+  const {data,error}=await supabaseClient.from('food_posts').insert(payload).select('*').single();
+  if(error)throw new Error(friendlyError(error));
+  return data;
+ },
+ async saveTrip(payload,{makePublic=false}={}){
+  requireLogin();
+  const existing=myTrips.find(t=>t.id===currentTripId);const row={owner_id:currentUser.id,title:payload.title||'我的台灣美食之旅',days:payload.days,items:payload.items,is_public:makePublic||payload.is_public||existing?.is_public||false,share_slug:payload.share_slug||currentShareSlug||existing?.share_slug||null,updated_at:new Date().toISOString()};
+  if(row.is_public&&!row.share_slug)row.share_slug=makeShareSlug();
+  let result;
+  if(currentTripId){
+    result=await supabaseClient.from('itineraries').update(row).eq('id',currentTripId).eq('owner_id',currentUser.id).select('*').single();
+  }else{
+    result=await supabaseClient.from('itineraries').insert(row).select('*').single();
+  }
+  if(result.error)throw new Error(friendlyError(result.error));
+  currentTripId=result.data.id;currentShareSlug=result.data.share_slug;
+  await loadMyTrips();
+  return result.data;
+ },
+ async listMyTrips(){
+  if(!backendReady||!currentUser)return[];
+  const {data,error}=await supabaseClient.from('itineraries').select('*').eq('owner_id',currentUser.id).order('updated_at',{ascending:false}).limit(100);
+  if(error)throw new Error(friendlyError(error));
+  return data||[];
+ },
+ async getPublicTrip(slug){
+  requireBackend();
+  const {data,error}=await supabaseClient.from('itineraries').select('*').eq('share_slug',slug).eq('is_public',true).maybeSingle();
+  if(error)throw new Error(friendlyError(error));
+  return data;
+ },
+ async deleteTrip(id){
+  requireLogin();
+  const {error}=await supabaseClient.from('itineraries').delete().eq('id',id);
+  if(error)throw new Error(friendlyError(error));
+  if(currentTripId===id){currentTripId=null;currentShareSlug=null}
+ },
+ async adminData(){
+  requireLogin();
+  if(currentProfile.role!=='admin')throw new Error('需要管理員權限');
+  const [users,postsRes,tripsRes,userCount,postCount,tripCount]=await Promise.all([
+    supabaseClient.from('profiles').select('*').order('created_at',{ascending:false}).limit(500),
+    supabaseClient.from('food_posts').select('*').order('created_at',{ascending:false}).limit(200),
+    supabaseClient.from('itineraries').select('*').order('updated_at',{ascending:false}).limit(200),
+    supabaseClient.from('profiles').select('*',{count:'exact',head:true}),
+    supabaseClient.from('food_posts').select('*',{count:'exact',head:true}),
+    supabaseClient.from('itineraries').select('*',{count:'exact',head:true})
+  ]);
+  for(const r of [users,postsRes,tripsRes,userCount,postCount,tripCount])if(r.error)throw new Error(friendlyError(r.error));
+  return{users:users.data||[],posts:postsRes.data||[],trips:tripsRes.data||[],stats:{users:userCount.count??users.data.length,posts:postCount.count??postsRes.data.length,trips:tripCount.count??tripsRes.data.length}};
+ },
+ async updateUser(id,patch){
+  requireLogin();
+  assertCanChangeUser(adminUsers,adminUsers.find(u=>u.id===id),patch);
+  const {data,error}=await supabaseClient.from('profiles').update(patch).eq('id',id).select('*').single();
+  if(error)throw new Error(friendlyError(error));
+  if(currentProfile?.id===id)currentProfile=data;
+  return data;
+ },
+ async deletePost(id){
+  requireLogin();if(currentProfile.role!=='admin')throw new Error('需要管理員權限');
+  const {error}=await supabaseClient.from('food_posts').delete().eq('id',id);
+  if(error)throw new Error(friendlyError(error));
+ },
+ async adminDeleteTrip(id){
+  requireLogin();if(currentProfile.role!=='admin')throw new Error('需要管理員權限');
+  const {error}=await supabaseClient.from('itineraries').delete().eq('id',id);
+  if(error)throw new Error(friendlyError(error));
+ }
+};
+function activeAdminCount(users){return users.filter(u=>u.role==='admin'&&u.status==='active').length}
+function assertCanChangeUser(users,target,patch={}){
+  if(!target)throw new Error('找不到此用戶');
+  if(currentProfile&&target.id===currentProfile.id){
+    if(patch.role&&patch.role!=='admin')throw new Error('不能把目前登入的管理員降級');
+    if(patch.status&&patch.status!=='active')throw new Error('不能停用目前登入的管理員帳號');
+  }
+  const removesActiveAdmin=target.role==='admin'&&target.status==='active'&&(patch.role==='user'||patch.status==='disabled');
+  if(removesActiveAdmin&&activeAdminCount(users)<=1)throw new Error('必須保留至少一位啟用中的管理員');
+}
+function makeShareSlug(){
+  const bytes=new Uint8Array(9);crypto.getRandomValues(bytes);
+  return 'trip-'+[...bytes].map(b=>b.toString(36).padStart(2,'0')).join('').slice(0,14);
+}
+
 
 /* ---------- Dashboard ---------- */
 function uniq(k){return[...new Set(window.PLACES.map(p=>p[k]))]}
@@ -155,7 +256,7 @@ $('#resetFilters').onclick=()=>{['#fKeyword','#fRegion','#fCity','#fType','#fBud
 
 /* ---------- Planner ---------- */
 function place(id){return window.PLACES.find(p=>p.id===id)}
-function saveLocalTrip(){localStorage.setItem('tft_trip',JSON.stringify(trip));$('#tripCount').textContent=trip.length}
+function saveLocalTrip(){localStorage.setItem('tft_trip_draft',JSON.stringify(trip));$('#tripCount').textContent=trip.length}
 window.addToTrip=id=>{if(trip.some(x=>x.id===id)){toast('這個景點已在行程中');return}const days=+$('#tripDays').value||3;const counts=Array.from({length:days},(_,i)=>trip.filter(x=>x.day===i+1).length);const day=counts.indexOf(Math.min(...counts))+1;trip.push({id,day});saveLocalTrip();renderTrip();renderDashboard();toast('已加入第 '+day+' 天行程')};
 function fmtTime(h){const hh=Math.floor(h),mm=Math.round((h-hh)*60);return String(hh).padStart(2,'0')+':'+String(mm).padStart(2,'0')}
 function renderTrip(){saveLocalTrip();const days=Math.max(1,Math.min(14,+$('#tripDays').value||1)),limit=+$('#dayLimit').value||9;let totalStay=0,lo=0,hi=0;const regions={};
@@ -168,57 +269,191 @@ window.setDay=(i,d)=>{trip[i].day=+d;renderTrip()};
 window.removeStop=i=>{trip.splice(i,1);renderTrip();renderDashboard()};
 window.moveStop=(i,dir)=>{const j=i+dir;if(j<0||j>=trip.length)return;[trip[i],trip[j]]=[trip[j],trip[i]];renderTrip()};
 function renderQuick(){$('#quickAdd').innerHTML=window.PLACES.map(p=>`<button onclick="addToTrip('${p.id}')">${esc(p.name)}</button>`).join('')}
+
 $('#tripDays').oninput=renderTrip;$('#dayLimit').oninput=renderTrip;
-$('#clearTripBtn').onclick=()=>{if(confirm('確定清空行程？')){trip=[];renderTrip();renderDashboard()}};
+$('#clearTripBtn').onclick=()=>{if(confirm('確定清空目前編輯的行程？雲端已儲存的行程不會被刪除。')){trip=[];currentTripId=null;currentShareSlug=null;$('#shareUrl').value='';renderTrip();renderDashboard()}};
 function encodeTrip(){const payload={t:$('#tripTitle').value,d:+$('#tripDays').value,items:trip};return btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')}
 function decodeTrip(s){s=s.replaceAll('-','+').replaceAll('_','/');while(s.length%4)s+='=';return JSON.parse(decodeURIComponent(escape(atob(s))))}
 async function copyText(t){try{await navigator.clipboard.writeText(t);toast('分享連結已複製')}catch{toast('連結已產生，請手動複製')}}
-$('#shareTripBtn').onclick=async()=>{if(!trip.length)return toast('請先加入至少一個景點');
- const encoded=encodeTrip();const url=location.origin+location.pathname+'#plan='+encoded;$('#shareUrl').value=url;history.replaceState(null,'','#plan='+encoded);await copyText(url)};
-$('#saveTripBtn').onclick=async()=>{if(!trip.length)return toast('請先加入景點');
- try{await Adapter.saveTrip({title:$('#tripTitle').value,days:+$('#tripDays').value,items:trip});toast('行程已儲存在目前瀏覽器')}catch(e){toast(e.message)}};
+function tripPayload(){return{title:$('#tripTitle').value.trim()||'我的台灣美食之旅',days:Math.max(1,Math.min(14,+$('#tripDays').value||1)),items:trip}}
+function applyTripData(data,{cloudId=null,shareSlug=null}={}){
+  $('#tripTitle').value=data.title||data.t||'分享行程';
+  $('#tripDays').value=data.days||data.d||3;
+  trip=(Array.isArray(data.items)?data.items:[]).filter(x=>place(x.id)).map(x=>({id:x.id,day:Math.max(1,Math.min(+$('#tripDays').value||14,+x.day||1))}));
+  currentTripId=cloudId;currentShareSlug=shareSlug;
+  renderTrip();renderDashboard();
+}
+$('#hashShareBtn').onclick=async()=>{if(!trip.length)return toast('請先加入至少一個景點');
+  const encoded=encodeTrip();const url=location.origin+location.pathname+'#plan='+encoded;$('#shareUrl').value=url;history.replaceState(null,'','#plan='+encoded);await copyText(url)};
+$('#shareTripBtn').onclick=async e=>{
+  if(!trip.length)return toast('請先加入至少一個景點');
+  if(!backendReady)return toast('後台尚未連線，暫時只能使用離線備援連結');
+  if(!currentUser){toast('請先登入，才能儲存並分享雲端行程');openAuth();return}
+  setBusy(e.currentTarget,true,'儲存到雲端中…');
+  try{
+    const saved=await Adapter.saveTrip(tripPayload(),{makePublic:true});
+    const url=location.origin+location.pathname+'?trip='+encodeURIComponent(saved.share_slug);
+    $('#shareUrl').value=url;history.replaceState(null,'','?trip='+encodeURIComponent(saved.share_slug));
+    await copyText(url);toast('雲端行程已公開，分享連結已產生');
+  }catch(err){toast('雲端分享失敗：'+friendlyError(err))}finally{setBusy(e.currentTarget,false)}
+};
+$('#saveTripBtn').onclick=async e=>{
+  if(!trip.length)return toast('請先加入景點');
+  if(!backendReady)return toast('後台尚未連線，草稿只會暫存在此瀏覽器');
+  if(!currentUser){toast('請先登入，才能儲存行程到雲端');openAuth();return}
+  setBusy(e.currentTarget,true,'儲存中…');
+  try{await Adapter.saveTrip(tripPayload());toast('行程已儲存到雲端，可跨裝置同步')}
+  catch(err){toast('儲存失敗：'+friendlyError(err))}finally{setBusy(e.currentTarget,false)}
+};
+function renderMyTrips(){
+  const box=$('#myTrips');if(!box)return;
+  if(!backendReady){box.innerHTML='<p class="note">後台尚未連線。</p>';return}
+  if(!currentUser){box.innerHTML='<p class="note">登入後顯示你儲存的雲端行程。</p>';return}
+  box.innerHTML=myTrips.map(t=>`<article class="cloud-item"><h4>${esc(t.title)}</h4><div class="meta">${t.days} 天・${Array.isArray(t.items)?t.items.length:0} 個景點・${t.is_public?'公開分享中':'私人'}・更新 ${String(t.updated_at||'').slice(0,10)}</div><div class="inline"><button class="btn small" onclick="loadCloudTrip('${t.id}')">載入</button>${t.is_public&&t.share_slug?`<button class="btn small" onclick="copyCloudTripLink('${esc(t.share_slug)}')">複製分享連結</button>`:''}<button class="btn small danger" onclick="deleteCloudTrip('${t.id}')">刪除</button></div></article>`).join('')||'<p class="note">尚未儲存雲端行程。</p>';
+}
+async function loadMyTrips(){
+  if(!backendReady||!currentUser){myTrips=[];renderMyTrips();return}
+  $('#myTrips').innerHTML='<p class="note">讀取雲端行程中…</p>';
+  try{myTrips=await Adapter.listMyTrips();renderMyTrips()}
+  catch(e){$('#myTrips').innerHTML='<p class="note warn">讀取失敗：'+esc(friendlyError(e))+'</p>'}
+}
+$('#refreshTripsBtn').onclick=loadMyTrips;
+window.loadCloudTrip=id=>{const t=myTrips.find(x=>x.id===id);if(!t)return;applyTripData(t,{cloudId:t.id,shareSlug:t.share_slug});toast('已載入雲端行程')};
+window.copyCloudTripLink=async slug=>{const url=location.origin+location.pathname+'?trip='+encodeURIComponent(slug);$('#shareUrl').value=url;await copyText(url)};
+window.deleteCloudTrip=async id=>{const t=myTrips.find(x=>x.id===id);if(!confirm(`確定刪除雲端行程「${t?.title||''}」？`))return;
+  try{await Adapter.deleteTrip(id);await loadMyTrips();toast('雲端行程已刪除')}catch(e){toast('刪除失敗：'+friendlyError(e))}};
 
 /* ---------- Share wall ---------- */
-async function loadPosts(){try{posts=await Adapter.listPosts()}catch(e){posts=window.DEMO_POSTS;toast('分享讀取失敗：'+e.message)}
- $('#postWall').innerHTML=posts.map(p=>`<article class="post">${p.image_url&&/^https:\/\//.test(p.image_url)?`<img src="${esc(p.image_url)}" alt="">`:''}<span class="badge ${p.demo?'demo':''}">${p.demo?'示範資料':p.local?'本機資料':'使用者分享'}</span><h3>${esc(p.title)}</h3><div class="meta">${esc(p.place)}｜★ ${p.rating}｜${esc(p.author||'使用者')}｜${String(p.created_at||'').slice(0,10)}</div><p class="desc">${esc(p.content)}</p><div class="chips">${(Array.isArray(p.tags)?p.tags:[]).map(t=>`<span class="chip">#${esc(t)}</span>`).join('')}</div></article>`).join('')||'<p>目前沒有分享。</p>'}
-$('#postForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const img=String(f.get('image_url')||'').trim();if(img&&!/^https:\/\//.test(img))return toast('圖片網址必須是 https');
- try{await Adapter.createPost({title:f.get('title'),place:f.get('place'),content:f.get('content'),rating:+f.get('rating'),tags:String(f.get('tags')||'').split(/[,，]/).map(x=>x.trim()).filter(Boolean),image_url:img||null});e.target.reset();await loadPosts();toast('分享已發布到本機分享牆')}catch(err){toast(err.message);if(!currentUser)openAuth()}};
+async function loadPosts(){
+  const wall=$('#postWall');
+  if(!backendReady){posts=[];wall.innerHTML='<div class="empty-state panel">後台尚未連線，完成 Supabase 設定後，這裡會顯示所有使用者的公開美食分享。</div>';return}
+  wall.innerHTML='<div class="empty-state panel">讀取雲端分享中…</div>';
+  try{posts=await Adapter.listPosts()}catch(e){posts=[];wall.innerHTML='<div class="empty-state panel">分享讀取失敗：'+esc(friendlyError(e))+'</div>';return}
+  wall.innerHTML=posts.map(p=>`<article class="post">${p.image_url&&/^https:\/\//.test(p.image_url)?`<img src="${esc(p.image_url)}" alt="">`:''}<span class="badge">使用者分享</span><h3>${esc(p.title)}</h3><div class="meta">${esc(p.place)}｜★ ${p.rating}｜${esc(p.author_name||'使用者')}｜${String(p.created_at||'').slice(0,10)}</div><p class="desc">${esc(p.content)}</p><div class="chips">${(Array.isArray(p.tags)?p.tags:[]).map(t=>`<span class="chip">#${esc(t)}</span>`).join('')}</div></article>`).join('')||'<div class="empty-state panel">目前還沒有公開分享，登入後成為第一位分享者。</div>';
+}
+$('#postForm').onsubmit=async e=>{
+  e.preventDefault();
+  if(!backendReady)return toast('後台尚未連線，暫時無法發布分享');
+  if(!currentUser){toast('請先登入再發布分享');openAuth();return}
+  const f=new FormData(e.target),img=String(f.get('image_url')||'').trim();
+  if(img&&!/^https:\/\//.test(img))return toast('圖片網址必須是 https');
+  const btn=$('#postSubmit');setBusy(btn,true,'發布中…');
+  try{
+    await Adapter.createPost({title:String(f.get('title')).trim(),place:String(f.get('place')).trim(),content:String(f.get('content')).trim(),rating:+f.get('rating'),tags:String(f.get('tags')||'').split(/[,，]/).map(x=>x.trim()).filter(Boolean),image_url:img||null});
+    e.target.reset();await loadPosts();toast('分享已發布到雲端分享牆');
+  }catch(err){toast('發布失敗：'+friendlyError(err))}finally{setBusy(btn,false)}
+};
 
 /* ---------- Auth UI ---------- */
-function openAuth(){$('#authModal').classList.remove('hidden');$('#authTitle').textContent=authMode==='login'?'登入本機帳號':'註冊本機帳號';$('#authSubmit').textContent=authMode==='login'?'登入':'建立本機帳號';$('#nameField').classList.toggle('hidden',authMode==='login');$('#toggleAuth').textContent=authMode==='login'?'還沒有帳號？註冊':'已有帳號？登入';$('#authPassword').autocomplete=authMode==='login'?'current-password':'new-password';
- $('#authHelp').innerHTML='這是 localStorage 本機示範帳號，不是真實多人後台；資料只存在目前瀏覽器，換裝置不同步。<br><strong>Demo 管理員：</strong>admin@demo.local / admin123<br><strong>Demo 使用者：</strong>user@demo.local / user123<br>新註冊帳號預設為 user。請勿使用重要密碼。'}
-$('#authBtn').onclick=async()=>{if(currentUser){await Adapter.signOut();toast('已登出')}else openAuth()};
+function openAuth(){
+  $('#authModal').classList.remove('hidden');
+  $('#authTitle').textContent=authMode==='login'?'登入':'註冊帳號';
+  $('#authSubmit').textContent=authMode==='login'?'登入':'建立帳號';
+  $('#nameField').classList.toggle('hidden',authMode==='login');
+  $('#toggleAuth').textContent=authMode==='login'?'還沒有帳號？註冊':'已有帳號？登入';
+  $('#authPassword').autocomplete=authMode==='login'?'current-password':'new-password';
+  $('#authHelp').innerHTML=backendReady
+    ?'使用 Email 與密碼登入 Supabase 雲端帳號，分享與行程可跨裝置同步。'
+    :'後台尚未連線，請先完成 Supabase 專案與 js/config.js 設定。';
+  $('#authSubmit').disabled=!backendReady;
+}
+window.openAuth=openAuth;
+$('#authBtn').onclick=async e=>{
+  if(currentUser){setBusy(e.currentTarget,true,'登出中…');try{await Adapter.signOut();toast('已登出')}catch(err){toast('登出失敗：'+friendlyError(err))}finally{setBusy(e.currentTarget,false)}}
+  else openAuth();
+};
 $('#closeAuth').onclick=()=>$('#authModal').classList.add('hidden');
 $('#toggleAuth').onclick=()=>{authMode=authMode==='login'?'register':'login';openAuth()};
-$('#authForm').onsubmit=async e=>{e.preventDefault();const wasRegister=authMode==='register';try{if(authMode==='login')await Adapter.signIn($('#authEmail').value,$('#authPassword').value);else await Adapter.signUp($('#authEmail').value,$('#authPassword').value,$('#authName').value);
- $('#authPassword').value='';$('#authModal').classList.add('hidden');renderAuth();await loadPosts();toast(wasRegister?'本機帳號建立成功，已自動登入':'登入成功')}catch(err){toast(err.message)}};
+$('#authForm').onsubmit=async e=>{
+  e.preventDefault();
+  if(!backendReady)return toast('後台尚未連線');
+  const wasRegister=authMode==='register',btn=$('#authSubmit');
+  setBusy(btn,true,wasRegister?'註冊中…':'登入中…');
+  try{
+    if(authMode==='login'){
+      await Adapter.signIn($('#authEmail').value,$('#authPassword').value);
+      toast('登入成功');
+    }else{
+      const result=await Adapter.signUp($('#authEmail').value,$('#authPassword').value,$('#authName').value);
+      toast(result.needsConfirmation?'註冊成功，請到信箱點確認連結後再登入':'註冊成功，已自動登入');
+    }
+    $('#authPassword').value='';$('#authModal').classList.add('hidden');
+    renderAuth();await Promise.all([loadPosts(),loadMyTrips()]);
+  }catch(err){toast(friendlyError(err))}finally{setBusy(btn,false);if(!$('#authModal').classList.contains('hidden'))openAuth()}
+};
 
 /* ---------- Admin ---------- */
-async function loadAdmin(){$('#adminModeText').textContent='讀取目前瀏覽器 localStorage 的本機 users、posts、itineraries；這是示範後台，不是真實多人後台，換裝置不會同步。';
- if(!currentUser||currentProfile?.role!=='admin'){$('#adminGate').classList.remove('hidden');$('#adminContent').classList.add('hidden');$('#adminGate').innerHTML=currentUser?'<h3>需要管理員權限</h3><p>一般 user 不能進入後台。請登出後使用 demo 管理員帳號登入。</p>':'<h3>請先登入管理員帳號</h3><p>Demo 管理員：admin@demo.local / admin123</p><button class="btn primary" onclick="openAuth()">登入</button>';return}
- $('#adminGate').classList.add('hidden');$('#adminContent').classList.remove('hidden');
- try{const d=await Adapter.adminData();adminUsers=d.users;adminStats=d.stats;renderAdmin()}catch(e){toast('後台讀取失敗：'+e.message)}}
-window.openAuth=openAuth;$('#refreshAdmin').onclick=loadAdmin;
-function renderAdmin(){const active=adminUsers.filter(u=>u.status==='active').length;
- $('#adminKpis').innerHTML=[['本機總用戶',adminStats.users,'local users'],['啟用中用戶',active,'active'],['美食分享',adminStats.posts,'本機分享＋示範資料'],['已儲存行程',adminStats.trips,'local itineraries']].map(x=>`<div class="kpi"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');
- const days=[...Array(7)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-(6-i));return d});
- const dayKey=d=>{const x=new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`};
- const reg=days.map(d=>adminUsers.filter(u=>String(u.created_at).slice(0,10)===dayKey(d)).length);
- const seen=days.map(d=>adminUsers.filter(u=>String(u.last_seen_at||'').slice(0,10)===dayKey(d)).length);
- bars('#chartTrend',days.map((d,i)=>[(d.getMonth()+1)+'/'+d.getDate(),reg[i]+seen[i],`註冊 ${reg[i]}・活躍 ${seen[i]}`]),Math.max(...reg.map((v,i)=>v+seen[i]),1));
- bars('#chartContent',[['用戶',adminStats.users],['分享',adminStats.posts],['行程',adminStats.trips]],Math.max(adminStats.users,adminStats.posts,adminStats.trips,1));
- renderUserTable()}
-function isProtectedAdmin(u){return u.id===currentProfile?.id||(u.role==='admin'&&u.status==='active'&&adminUsers.filter(x=>x.role==='admin'&&x.status==='active').length<=1)}
-function renderUserTable(){const q=$('#userSearch').value.toLowerCase(),r=$('#userRoleFilter').value,s=$('#userStatusFilter').value;
- const rows=adminUsers.filter(u=>(!q||[u.display_name,u.email,u.role,u.status].join(' ').toLowerCase().includes(q))&&(!r||u.role===r)&&(!s||u.status===s));
- $('#userTable').innerHTML=rows.map(u=>{const protectedAdmin=isProtectedAdmin(u);return`<tr><td><b>${esc(u.display_name||'—')}</b>${u.id===currentProfile?.id?'（目前登入）':''}</td><td>${esc(u.email)}</td><td><select aria-label="角色" onchange="updateUserField('${u.id}','role',this.value)"><option value="user" ${u.role==='user'?'selected':''}>user</option><option value="admin" ${u.role==='admin'?'selected':''}>admin</option></select></td><td><select aria-label="狀態" onchange="updateUserField('${u.id}','status',this.value)"><option value="active" ${u.status==='active'?'selected':''}>active</option><option value="disabled" ${u.status==='disabled'?'selected':''}>disabled</option></select></td><td>${String(u.created_at||'').slice(0,10)}</td><td>${String(u.last_seen_at||'—').slice(0,16).replace('T',' ')}</td><td><div class="inline"><button class="btn small" onclick="updateUserField('${u.id}','status','${u.status==='active'?'disabled':'active'}')">${u.status==='active'?'停用':'啟用'}</button><button class="btn small danger" ${protectedAdmin?'disabled title="不能刪除目前登入者或最後一位啟用中管理員"':''} onclick="deleteLocalUser('${u.id}')">刪除</button></div></td></tr>`}).join('')||'<tr><td colspan="7">沒有符合用戶</td></tr>'}
+async function loadAdmin(){
+  $('#adminModeText').textContent='讀取 Supabase profiles、food_posts 與 itineraries 真實資料；僅 admin 可管理。';
+  const gate=$('#adminGate'),content=$('#adminContent');
+  if(!backendReady){gate.classList.remove('hidden');content.classList.add('hidden');gate.innerHTML='<h3>後台尚未連線</h3><p>請先建立 Supabase 專案、執行 supabase/schema.sql，並填入 js/config.js。</p>';return}
+  if(!currentUser||currentProfile?.role!=='admin'){
+    gate.classList.remove('hidden');content.classList.add('hidden');
+    gate.innerHTML=currentUser?'<h3>需要管理員權限</h3><p>一般 user 不能進入後台。請由現有管理員或專案管理員調整你的 profile role。</p>':'<h3>請先登入管理員帳號</h3><p>登入後系統會依 Supabase profile 的 role 判斷權限。</p><button class="btn primary" onclick="openAuth()">登入</button>';
+    return;
+  }
+  gate.classList.add('hidden');content.classList.remove('hidden');
+  $('#adminKpis').innerHTML='<div class="kpi"><span>後台資料</span><strong>讀取中…</strong><small>Supabase</small></div>';
+  try{
+    const d=await Adapter.adminData();
+    adminUsers=d.users;adminPosts=d.posts;adminTrips=d.trips;adminStats=d.stats;renderAdmin();
+  }catch(e){toast('後台讀取失敗：'+friendlyError(e))}
+}
+$('#refreshAdmin').onclick=loadAdmin;
+function renderAdmin(){
+  const active=adminUsers.filter(u=>u.status==='active').length;
+  $('#adminKpis').innerHTML=[['總用戶',adminStats.users,'profiles'],['啟用中用戶',active,'active profiles'],['美食分享',adminStats.posts,'food_posts'],['雲端行程',adminStats.trips,'itineraries']].map(x=>`<div class="kpi"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');
+  const days=[...Array(7)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-(6-i));return d});
+  const dayKey=d=>{const x=new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`};
+  const reg=days.map(d=>adminUsers.filter(u=>String(u.created_at).slice(0,10)===dayKey(d)).length);
+  const seen=days.map(d=>adminUsers.filter(u=>String(u.last_seen_at||'').slice(0,10)===dayKey(d)).length);
+  bars('#chartTrend',days.map((d,i)=>[(d.getMonth()+1)+'/'+d.getDate(),reg[i]+seen[i],`註冊 ${reg[i]}・活躍 ${seen[i]}`]),Math.max(...reg.map((v,i)=>v+seen[i]),1));
+  bars('#chartContent',[['用戶',adminStats.users],['分享',adminStats.posts],['行程',adminStats.trips]],Math.max(adminStats.users,adminStats.posts,adminStats.trips,1));
+  renderUserTable();renderAdminContent();
+}
+function renderAdminContent(){
+  $('#adminPosts').innerHTML=adminPosts.slice(0,50).map(p=>`<article class="cloud-item"><h4>${esc(p.title)}</h4><div class="meta">${esc(p.author_name||'使用者')}・${esc(p.place)}・★ ${p.rating}・${String(p.created_at||'').slice(0,10)}</div><div class="inline"><button class="btn small danger" onclick="adminDeletePost('${p.id}')">刪除貼文</button></div></article>`).join('')||'<p class="note">目前沒有美食分享。</p>';
+  $('#adminTrips').innerHTML=adminTrips.slice(0,50).map(t=>`<article class="cloud-item"><h4>${esc(t.title)}</h4><div class="meta">${t.days} 天・${Array.isArray(t.items)?t.items.length:0} 個景點・${t.is_public?'公開':'私人'}・更新 ${String(t.updated_at||'').slice(0,10)}</div><div class="inline"><button class="btn small danger" onclick="adminDeleteTrip('${t.id}')">刪除行程</button></div></article>`).join('')||'<p class="note">目前沒有雲端行程。</p>';
+}
+function isProtectedAdmin(u){return u.id===currentProfile?.id||(u.role==='admin'&&u.status==='active'&&activeAdminCount(adminUsers)<=1)}
+function renderUserTable(){
+  const q=$('#userSearch').value.toLowerCase(),r=$('#userRoleFilter').value,s=$('#userStatusFilter').value;
+  const rows=adminUsers.filter(u=>(!q||[u.display_name,u.email,u.role,u.status].join(' ').toLowerCase().includes(q))&&(!r||u.role===r)&&(!s||u.status===s));
+  $('#userTable').innerHTML=rows.map(u=>{
+    const protectedAdmin=isProtectedAdmin(u);
+    return`<tr><td><b>${esc(u.display_name||'—')}</b>${u.id===currentProfile?.id?'（目前登入）':''}</td><td>${esc(u.email)}</td><td><select aria-label="角色" ${protectedAdmin&&u.role==='admin'?'disabled title="不能降級目前登入者或最後一位啟用中管理員"':''} onchange="updateUserField('${u.id}','role',this.value)"><option value="user" ${u.role==='user'?'selected':''}>user</option><option value="admin" ${u.role==='admin'?'selected':''}>admin</option></select></td><td><select aria-label="狀態" ${protectedAdmin&&u.status==='active'?'disabled title="不能停用目前登入者或最後一位啟用中管理員"':''} onchange="updateUserField('${u.id}','status',this.value)"><option value="active" ${u.status==='active'?'selected':''}>active</option><option value="disabled" ${u.status==='disabled'?'selected':''}>disabled</option></select></td><td>${String(u.created_at||'').slice(0,10)}</td><td>${String(u.last_seen_at||'—').slice(0,16).replace('T',' ')}</td><td><button class="btn small" ${protectedAdmin&&u.status==='active'?'disabled':''} onclick="updateUserField('${u.id}','status','${u.status==='active'?'disabled':'active'}')">${u.status==='active'?'停用帳號':'啟用帳號'}</button></td></tr>`;
+  }).join('')||'<tr><td colspan="7">沒有符合用戶</td></tr>';
+}
 ['#userSearch','#userRoleFilter','#userStatusFilter'].forEach(id=>$(id).addEventListener('input',renderUserTable));
-window.updateUserField=async(id,field,value)=>{try{await Adapter.updateUser(id,{[field]:value});renderAuth();toast('本機用戶資料已更新');await loadAdmin()}catch(e){toast('更新失敗：'+e.message);renderUserTable()}};
-window.deleteLocalUser=async id=>{const user=adminUsers.find(u=>u.id===id);if(!user)return;if(!confirm(`確定刪除本機用戶 ${user.email}？此操作只影響目前瀏覽器。`))return;
- try{await Adapter.deleteUser(id);toast('本機用戶已刪除');await loadAdmin()}catch(e){toast('刪除失敗：'+e.message)}};
+window.updateUserField=async(id,field,value)=>{
+  try{await Adapter.updateUser(id,{[field]:value});renderAuth();toast('用戶資料已更新');await loadAdmin()}
+  catch(e){toast('更新失敗：'+friendlyError(e));renderUserTable()}
+};
+window.adminDeletePost=async id=>{if(!confirm('確定刪除這篇美食分享？'))return;
+  try{await Adapter.deletePost(id);toast('貼文已刪除');await Promise.all([loadAdmin(),loadPosts()])}catch(e){toast('刪除失敗：'+friendlyError(e))}};
+window.adminDeleteTrip=async id=>{if(!confirm('確定刪除這個雲端行程？'))return;
+  try{await Adapter.adminDeleteTrip(id);toast('行程已刪除');await loadAdmin()}catch(e){toast('刪除失敗：'+friendlyError(e))}};
 
 /* ---------- Init / shared links ---------- */
-(async()=>{await Adapter.init();renderDashboard();renderTrip();await loadPosts();
- if(location.hash.startsWith('#plan=')){try{const p=decodeTrip(location.hash.slice(6));$('#tripTitle').value=p.t||'分享行程';$('#tripDays').value=p.d||3;trip=(p.items||[]).filter(x=>place(x.id));renderTrip();showView('planner');toast('已還原分享行程')}catch{toast('分享連結格式不正確')}}
- else if(['#planner','#share','#admin'].includes(location.hash))showView(location.hash.slice(1));
+(async()=>{
+  renderDashboard();renderTrip();
+  await Adapter.init();
+  renderAuth();
+  const slug=new URLSearchParams(location.search).get('trip');
+  if(slug){
+    showView('planner');
+    if(!backendReady){toast('後台尚未連線，無法讀取雲端分享行程')}
+    else{
+      $('#tripBoard').innerHTML='<div class="empty-state panel">讀取公開雲端行程中…</div>';
+      try{
+        const shared=await Adapter.getPublicTrip(slug);
+        if(shared){applyTripData(shared,{cloudId:currentUser?.id===shared.owner_id?shared.id:null,shareSlug:shared.share_slug});$('#shareUrl').value=location.href;toast('已載入公開分享行程')}
+        else{renderTrip();toast('找不到這個公開行程，或行程已取消公開')}
+      }catch(e){renderTrip();toast('公開行程讀取失敗：'+friendlyError(e))}
+    }
+  }else if(location.hash.startsWith('#plan=')){
+    try{applyTripData(decodeTrip(location.hash.slice(6)));showView('planner');toast('已還原離線備援分享行程')}
+    catch{toast('分享連結格式不正確')}
+  }else if(['#planner','#share','#admin'].includes(location.hash))showView(location.hash.slice(1));
+  await Promise.all([loadPosts(),loadMyTrips()]);
 })();
