@@ -15,7 +15,7 @@
     <button data-view="share" class="nav">美食分享牆</button>
     <button data-view="admin" class="nav" id="adminNav">後台管理</button>
   </nav>
-  <div class="authbox"><span id="modeBadge" class="mode offline">雲端後台檢查中</span><span id="userLabel"></span><button id="authBtn" class="btn primary">登入</button></div>
+  <div class="authbox"><span id="modeBadge" class="mode offline">雲端後台檢查中</span><span id="userLabel"></span><button id="passwordBtn" class="btn ghost hidden">設定密碼</button><button id="authBtn" class="btn primary">登入</button></div>
 </header>
 <div id="setupBanner" class="banner">正在連線雲端後台…</div>
 <main>
@@ -125,6 +125,7 @@
       <button class="btn primary full" id="authSubmit">登入</button>
     </form>
     <button class="linkbtn" id="toggleAuth">還沒有帳號？註冊</button>
+    <button class="linkbtn" id="forgotPassword">忘記密碼？寄送重設信</button>
     <p class="note">帳號由 Supabase Auth 管理，登入後可在不同裝置同步你的分享與行程。請使用專屬於本站的強密碼。</p>
   </div>
 </div>
